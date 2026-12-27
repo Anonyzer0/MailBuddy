@@ -1,0 +1,8 @@
+# Local WoW settings and generated archives
+WTF/
+SavedVariables/
+*.zip
+*.bak
+*.log
+.DS_Store
+Thumbs.db
