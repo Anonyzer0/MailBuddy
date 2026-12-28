@@ -882,7 +882,7 @@ local hRec, hMats, hSum, addBtn, sum, prog, btnScan, btnTake, btnStop
 local mailPanel, mailScroll, mailChild, mailRows, mailOverview, mailItems = nil, nil, nil, {}, nil, {}
 local mailSumHeader, mailSummary, mailSummaryRows = nil, nil, {}
 local mailRequests, mailDetails = {}, {}
-local gold, preview, manualRun
+local gold, preview, manualRun, mailPriority
 local mailSearch, mailControls, mailNoMatches, mailSearchTake
 local mailSort, mailDescending, mailGoldAmount = "value", true, 0
 local SCROLL_GUTTER = 9
@@ -1568,13 +1568,25 @@ local function RenderMailItems(resetScroll)
             Paper(r,false,r.name,r.value)
             r.qty = Edit(r, 42, 21, true, 6); r.qty:SetPoint("RIGHT", r, "RIGHT", -28, 0); r.qty:SetJustifyH("CENTER")
             r.max = Button(r, "Max", 28, 21, function(b)
-                local row = b:GetParent(); row.qty:SetText(tostring(row.available or 0)); mailRequests[row.itemKey] = row.available or 0
+                local row = b:GetParent()
+                row.qty:ClearFocus()
+                mailPriority=row.itemKey
+                mailRequests[row.itemKey]=row.available or 0
                 UpdateMailOverview()
             end)
             r.max:SetPoint("RIGHT", r, "RIGHT", 0, 0)
             r.qty:SetScript("OnTextChanged", function(box, user)
-                if user then local row = box:GetParent(); local v = tonumber(box:GetText()) or 0; mailRequests[row.itemKey] = max(0, floor(v)); UpdateMailOverview() end
+                if user and not S.run then
+                    local row=box:GetParent()
+                    mailPriority=row.itemKey
+                    mailRequests[row.itemKey]=max(0,floor(tonumber(box:GetText()) or 0))
+                    UpdateMailOverview()
+                end
             end)
+            r.qty.commit=function(box)
+                local row=box:GetParent()
+                box:SetText(tostring(mailRequests[row.itemKey] or 0))
+            end
             r.qty:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
             mailRows[i] = r
         end
@@ -1674,6 +1686,17 @@ end
 
 UpdateMailOverview = function()
     if not mailSummary then return end
+    if not S.run then
+        local _,fit=ns.PlanInboxWithdrawal(mailRequests,nil,false,true,mailPriority)
+        for key,amount in pairs(mailRequests) do
+            mailRequests[key]=min(amount,fit[key] or 0)
+        end
+        for _,row in ipairs(mailRows) do
+            if row.itemKey and not row.qty:HasFocus() then
+                row.qty:SetText(tostring(mailRequests[row.itemKey] or 0))
+            end
+        end
+    end
     local mailN, bagN = ns.CountsForPicker(true)
     local ses = S.session or { variants = {}, atts = 0, money = 0 }
     local selected = {}
@@ -1970,6 +1993,7 @@ local function BuildMailControls(parent)
     mailSearchTake = Button(controls, "Select all", INNER - searchWidth - 6, 24, function()
         if S.run then return end
         if not SelectFilteredMailItems(mailItems, mailSearch:GetText(), mailRequests) then return end
+        mailPriority=nil
         mailSearch:ClearFocus()
         for _, row in ipairs(mailRows) do row.qty:ClearFocus() end
         RenderMailItems(false)
@@ -2331,7 +2355,7 @@ local function BuildWindowFooter()
     win.btnRow = btnRow
     btnScan = Button(btnRow, "Scan", 84, 26, function() if win.mailMode then ClearInboxSelection() else ns.Refresh(true) end end)
     btnScan:SetPoint("LEFT", 0, 0)
-    btnTake = Button(btnRow, "Take Items", 130, 26, function() if win.mailMode then ns.StartTake(mailRequests, gold) else ns.StartTake() end end)
+    btnTake = Button(btnRow, "Take Items", 130, 26, function() if win.mailMode then ns.StartTake(mailRequests, gold, nil, nil, mailPriority) else ns.StartTake() end end)
     btnTake:SetPoint("CENTER", 0, 0)
     btnTake:SetPrimary()
     btnStop = Button(btnRow, "Stop", 84, 26, function() if S.run then ns.StopRun("Stopped.") end end)
@@ -3254,7 +3278,7 @@ end
 ns.On("MAIL_SHOW", function()
     if win then win.nativeFallback=false end
     ArmMailboxMask()
-    gold, mailRequests, mailDetails = nil, {}, {}
+    gold, mailRequests, mailDetails, mailPriority = nil, {}, {}, nil
     mailItems, mailGoldAmount = {}, 0
     if mailSearch and not ns.db.craftOnly then mailSearch:SetText("") end
     Ensure()

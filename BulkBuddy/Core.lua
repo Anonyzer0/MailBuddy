@@ -1385,6 +1385,165 @@ local function CanStore(e)
     return PartialRoom(e.id, e.key) >= e.count
 end
 
+-- Plan ordinary Inbox requests against one shared bag budget. Mail items
+-- are indivisible attachments; use a compatible partial stack or one new
+-- ordinary bag slot. Unknown item data is conservatively treated as a slot.
+-- The live CanStore check remains authoritative as bags and mail can change.
+function ns.PlanInboxWithdrawal(requests, gold, single, allowCOD, lastKey)
+    local wanted, totals = {}, {}
+    for key, amount in pairs(requests or {}) do
+        if type(amount)=="number" and amount>0 then wanted[key]=math.huge end
+    end
+    if next(wanted)==nil and not (gold and gold>0) then return {}, totals, false end
+    local candidates=SelectedEntries(wanted,gold,single,allowCOD)
+    local budget=max(0,FreeSlots()-max(0,db.keepFree or 1))
+    local room, stacks={},{}
+    local function Stack(id)
+        if stacks[id]==nil then
+            local size,known=StackOf(id)
+            stacks[id]=known and size or false
+        end
+        return stacks[id]
+    end
+    for _,bag in ipairs(BagIds()) do
+        for slot=1,(C_Container.GetContainerNumSlots(bag) or 0) do
+            local info=C_Container.GetContainerItemInfo(bag,slot)
+            if info and Plain(info.itemID) and Plain(info.stackCount) then
+                local variant=BagVariantKey(info,bag,slot)
+                local size=Stack(info.itemID)
+                if variant and size and info.stackCount<size then
+                    room[variant]=room[variant] or {}
+                    room[variant][#room[variant]+1]=size-info.stackCount
+                end
+            end
+        end
+    end
+    local function Key(e) return e.key or e.id end
+    -- Fill existing selections before the newly edited row. Prefer free mail
+    -- over COD, and large stacks over small ones to make Max useful even
+    -- when the inbox contains mixed-size attachments.
+    if not single then
+        for i,e in ipairs(candidates) do e.planOrder=i end
+        table.sort(candidates,function(a,b)
+            if not not a.money ~= not not b.money then return not a.money end
+            if a.money then return a.planOrder<b.planOrder end
+            if (Key(a)==lastKey) ~= (Key(b)==lastKey) then return Key(b)==lastKey end
+            if not not a.cod ~= not not b.cod then return not a.cod end
+            if Key(a)~=Key(b) then return tostring(Key(a))<tostring(Key(b)) end
+            if a.count~=b.count then return a.count>b.count end
+            return a.planOrder<b.planOrder
+        end)
+    end
+    local entries,limited={},false
+    local function Remaining(key)
+        return (requests[key] or 0)-(totals[key] or 0)
+    end
+    -- Fill a slot with the largest reachable quantity of whole attachments.
+    -- Exact-size stacks are a fast path; mixed stacks use a bounded subset
+    -- search only when necessary (e.g. 10+10 instead of a lone 15).
+    local function Pick(group,capacity,need)
+        local cap=min(capacity,need)
+        local above
+        for i,e in ipairs(group) do
+            if not e.planned then
+                if e.count==cap then return {i},e.count end
+                if e.count>cap and e.count<=capacity
+                    and (not above or e.count<group[above].count) then above=i end
+            end
+        end
+        local reach,prev={[0]=true},{}
+        local high=0
+        for i,e in ipairs(group) do
+            local n=e.count
+            if not e.planned and n<=cap then
+                for v=min(cap,high+n),n,-1 do
+                    if not reach[v] and reach[v-n] then
+                        reach[v],prev[v]=true,i
+                    end
+                end
+                high=min(cap,high+n)
+                if reach[cap] then break end
+            end
+        end
+        while high>0 and not reach[high] do high=high-1 end
+        if high<cap and above then return {above},group[above].count end
+        local result,v={},high
+        while v>0 do
+            local i=prev[v]
+            result[#result+1]=i
+            v=v-group[i].count
+        end
+        return result,high
+    end
+    local function Add(group,picks,count,key)
+        for i=#picks,1,-1 do
+            local e=group[picks[i]]
+            e.planned=true
+            entries[#entries+1]=e
+        end
+        totals[key]=(totals[key] or 0)+count
+    end
+    local i=1
+    while i<=#candidates do
+        local e=candidates[i]
+        if e.money then
+            entries[#entries+1]=e
+            i=i+1
+        else
+            local key,variant=Key(e),e.codKey or e.key
+            local group={e}
+            i=i+1
+            while i<=#candidates do
+                local x=candidates[i]
+                if x.money or Key(x)~=key or (x.codKey or x.key)~=variant or
+                    (not not x.cod)~=(not not e.cod) then break end
+                group[#group+1]=x
+                i=i+1
+            end
+            local size=Stack(e.id)
+            local partial=variant and room[variant]
+            -- An exact request for full stacks need not round up because of
+            -- an unrelated small attachment that fits an existing partial.
+            local exactFull=false
+            if size and Remaining(key)%size==0 and budget>=Remaining(key)/size then
+                local full=0
+                for _,x in ipairs(group) do if x.count==size then full=full+1 end end
+                exactFull=full>=Remaining(key)/size
+            end
+            if partial and size and not exactFull then
+                table.sort(partial)
+                for j,capacity in ipairs(partial) do
+                    if Remaining(key)<=0 then break end
+                    local picks,count=Pick(group,capacity,Remaining(key))
+                    Add(group,picks,count,key)
+                    partial[j]=capacity-count
+                end
+            end
+            while budget>0 and Remaining(key)>0 do
+                local picks,count
+                if size and variant then
+                    picks,count=Pick(group,size,Remaining(key))
+                else
+                    for j,x in ipairs(group) do
+                        if not x.planned then picks,count={j},x.count;break end
+                    end
+                end
+                if not count or count<=0 then break end
+                Add(group,picks,count,key)
+                budget=budget-1
+                if size and variant and count<size then
+                    room[variant]=room[variant] or {}
+                    room[variant][#room[variant]+1]=size-count
+                end
+            end
+            if Remaining(key)>0 then
+                for _,x in ipairs(group) do if not x.planned then limited=true;break end end
+            end
+        end
+    end
+    return entries,totals,limited
+end
+
 -- The wanted attachments at the front of the queue that sit in the same mail.
 local function HeadGroup(run)
     local first = run.queue[1]
@@ -1762,7 +1921,7 @@ Step = function()
     Attempt(whole, mail, slot)
 end
 
-function ns.StartTake(requests, gold, single, excludeCOD)
+function ns.StartTake(requests, gold, single, excludeCOD, lastKey)
     if db.craftOnly and (requests or gold) then return end
     if ns.MailReview and ns.MailReview.Busy() then return Print("Finish reviewing the current mail first.") end
     if ns.Send and ns.Send.Busy() then return Print("Finish the outgoing shipment first.") end
@@ -1780,13 +1939,26 @@ function ns.StartTake(requests, gold, single, excludeCOD)
         local token = {}
         S.pending = token
         return C_Timer.After(1.5, function()
-            if S.session == visit and S.pending == token and MailFrame:IsShown() then ns.StartTake(requests, gold, single, excludeCOD) end
+            if S.session == visit and S.pending == token and MailFrame:IsShown() then ns.StartTake(requests, gold, single, excludeCOD, lastKey) end
         end)
     end
     S.pending = nil
     if not ns.Refresh(true,true,not excludeCOD) then return Print("Planning failed. Nothing taken.") end
-    local entries = requests and SelectedEntries(requests,gold,single,not excludeCOD) or (S.plan and S.plan.entries) or {}
-    if #entries==0 then return Print("Nothing to take.") end
+    local entries,limited
+    if requests then
+        local totals
+        entries,totals,limited=ns.PlanInboxWithdrawal(requests,gold,single,not excludeCOD,lastKey)
+    else
+        entries=(S.plan and S.plan.entries) or {}
+    end
+    if #entries==0 then
+        if limited then
+            S.bagFullWarning=true
+            ns.Fire("RUNSTATE")
+            return Print("Not enough bag space to take these items.")
+        end
+        return Print("Nothing to take.")
+    end
     local function begin(jobs,order)
         if S.run or not (MailFrame and MailFrame:IsShown()) then return end
         local run = { queue = {}, total = #entries, taken = 0, lastPassTaken = -1, missing = 0, skipped = 0, resyncs = 0, passes = 1,
@@ -1820,7 +1992,7 @@ function ns.StartTake(requests, gold, single, excludeCOD)
         if S.codPrompt~=token then return end
         S.codPrompt=nil
         if S.session~=visit or not MailFrame:IsShown() then return end
-        if choice=="exclude" then return ns.StartTake(requests,gold,single,true) end
+        if choice=="exclude" then return ns.StartTake(requests,gold,single,true,lastKey) end
         if choice=="accept" then
             if not R.CODOrderMatches(order) or not R.CanAffordCOD(total) then
                 return Print("COD mail or available gold changed. Check the inbox and try again.")
