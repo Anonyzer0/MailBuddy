@@ -1,0 +1,7 @@
+# Keep the legacy in-game addon directory and SavedVariables identity.
+package-as: MailBuddy
+move-folders:
+  MailBuddy/BulkBuddy: BulkBuddy
+ignore:
+  - README.md
+enable-nolib-creation: no
