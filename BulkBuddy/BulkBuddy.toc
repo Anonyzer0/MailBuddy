@@ -2,7 +2,7 @@
 ## Title: MailBuddy
 ## Notes: Mailbox replacement, bulk mail sending and withdrawals, message review, and crafting tools.
 ## Author: Daniel
-## Version: 2.0.5
+## Version: 2.0.6
 ## IconTexture: Interface\Icons\inv_misc_cat_trinket06
 ## OptionalDeps: Auctionator, TradeSkillMaster, LibSharedMedia-3.0, SharedMedia, EllesmereUI, ElvUI
 ## SavedVariables: BulkBuddyDB, CraftBuddyDB
