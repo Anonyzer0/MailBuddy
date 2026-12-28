@@ -1154,7 +1154,7 @@ end
 ---------------------------------------------------------------
 -- Planning
 ---------------------------------------------------------------
-local function Recompute(safety,allowCOD)
+local function Recompute(allowCOD)
     local want, active = {}, {}
     for idx, m in ipairs(ns.Work().mats) do
         if m.id then
@@ -1168,7 +1168,6 @@ local function Recompute(safety,allowCOD)
     local free, have, slots = ScanBags(want)
     local keep = max(0, db.keepFree or 1)
     local budget = max(0, free - keep)
-    if safety then budget = budget - math.floor(budget * 0.04) end   -- see SAFETY in the take loop
     local inp = { mats = {}, budget = budget }
 
     local function Type(id, usable)
@@ -1242,8 +1241,8 @@ local function Recompute(safety,allowCOD)
     S.plan = plan
 end
 
-local function TryPlan(safety,allowCOD)
-    local ok,err=pcall(Recompute,safety,allowCOD)
+local function TryPlan(allowCOD)
+    local ok,err=pcall(Recompute,allowCOD)
     S.planFailed=not ok
     if not ok then
         S.plan,S.scan=nil,nil
@@ -1252,10 +1251,10 @@ local function TryPlan(safety,allowCOD)
     return ok
 end
 
-function ns.Refresh(force, safety, allowCOD)
+function ns.Refresh(force, allowCOD)
     if not db or S.run then return end
     if not (force or S.watching) then return end
-    local ok=TryPlan(safety,allowCOD)
+    local ok=TryPlan(allowCOD)
     ns.Fire("RECOMPUTED")
     return ok
 end
@@ -1281,9 +1280,7 @@ local MIN_DELAY    = 0.03   -- pause between takes while the mail keeps up
 local MAX_DELAY    = 1.5    -- the pause grows to this when it doesn't
 local MAX_RESYNCS  = 3      -- re-syncs in a row without any progress before stopping
 local MAX_PASSES   = 4      -- extra planning rounds after the queue ran empty
-local SETTLE_WAIT  = 3.0    -- how long to wait for bags to show the last takes
-local SAFETY       = 0.04   -- plan with this share of the free slots held back; the
-                            -- next planning round (live bags) uses what is left
+local SETTLE_WAIT  = 6.0    -- maximum wait for confirmed pickups to appear in the bags
 
 local AutoLoot = AutoLootMailItem or (C_Mail and C_Mail.AutoLootMailItem)
 
@@ -1341,7 +1338,7 @@ local CurrentMailboxMoney
 local function Replan()
     local run = S.run
     if run.selected or run.hadCOD then return true end
-    if not TryPlan(true,false) then
+    if not TryPlan(false) then
         ns.Fire("RECOMPUTED")
         StopRun("Planning failed. Withdrawal stopped.")
         return false
@@ -1727,13 +1724,15 @@ local function BagsCaughtUp()
 end
 
 -- Queue empty: let the bags catch up, then look again. New mail may have loaded
--- (the mailbox only shows 50), something was skipped, or the slots held back by
--- the safety margin can now be used.
+-- (the mailbox only shows 50), or actual stacking may have left usable space.
 Settle = function(waited)
     local run = S.run
     waited = waited or 0
-    if not BagsCaughtUp() and waited < SETTLE_WAIT then
-        return Later(0.25, function() Settle(waited + 0.25) end)
+    if not BagsCaughtUp() then
+        if waited < SETTLE_WAIT then
+            return Later(0.25, function() Settle(waited + 0.25) end)
+        end
+        return StopRun("Pickup confirmed in mail; bags have not updated. Check your bags before continuing.")
     end
     WaitStable(function()
         if not Replan() then return end
@@ -1845,7 +1844,8 @@ Step = function()
     -- Look at the bags only once they show everything taken so far.
     if not BagsCaughtUp() then
         run.waitSince = run.waitSince or GetTime()
-        if GetTime() - run.waitSince < 2 then return Later(0.1, Step) end
+        if GetTime() - run.waitSince < SETTLE_WAIT then return Later(0.1, Step) end
+        return StopRun("Pickup confirmed in mail; bags have not updated. Check your bags before continuing.")
     end
     run.waitSince = nil
     local e = run.queue[1]
@@ -1943,7 +1943,7 @@ function ns.StartTake(requests, gold, single, excludeCOD, lastKey)
         end)
     end
     S.pending = nil
-    if not ns.Refresh(true,true,not excludeCOD) then return Print("Planning failed. Nothing taken.") end
+    if not ns.Refresh(true,not excludeCOD) then return Print("Planning failed. Nothing taken.") end
     local entries,limited
     if requests then
         local totals

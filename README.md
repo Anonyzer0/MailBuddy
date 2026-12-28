@@ -19,6 +19,6 @@ Copy the `BulkBuddy` folder into your game's `Interface/AddOns` directory. Keep 
 
 Use `/mbud settings` to open settings and `/mbud stats` to view crafting statistics.
 
-Current version: **2.0.6**.
+Current version: **2.0.7**.
 
 This addon was built with the help of AI.
