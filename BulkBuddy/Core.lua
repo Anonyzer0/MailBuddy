@@ -1154,6 +1154,22 @@ end
 ---------------------------------------------------------------
 -- Planning
 ---------------------------------------------------------------
+-- The most room any single partial stack of this item has.
+local function PartialRoom(id, key)
+    local stack, known = StackOf(id)
+    if not known then return 0 end
+    local best = 0
+    for _, bag in ipairs(BagIds()) do
+        for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            if info and info.itemID == id and Plain(info.stackCount) and info.stackCount < stack and (not key or BagVariantKey(info, bag, slot) == key) then
+                best = max(best, stack - info.stackCount)
+            end
+        end
+    end
+    return best
+end
+
 local function Recompute(allowCOD)
     local want, active = {}, {}
     for idx, m in ipairs(ns.Work().mats) do
@@ -1169,31 +1185,44 @@ local function Recompute(allowCOD)
     local keep = max(0, db.keepFree or 1)
     local budget = max(0, free - keep)
     local inp = { mats = {}, budget = budget }
+    local capacityLimited = false
 
     local function Type(id, usable)
-        local attach = (usable and id and scan.byId[id]) or {}
+        local all = (usable and id and scan.byId[id]) or {}
+        local attach = all
+        -- At the reserved-slot limit, only whole attachments that fit an
+        -- existing compatible stack are eligible for the craft plan.
+        if budget == 0 and #all > 0 then
+            attach = {}
+            local rooms = {}
+            for _, at in ipairs(all) do
+                local key = at.codKey or id
+                if rooms[key] == nil then rooms[key] = PartialRoom(id, at.codKey) end
+                if at.count <= rooms[key] then attach[#attach + 1] = at else capacityLimited = true end
+            end
+        end
         local counts = {}
         for i, a in ipairs(attach) do counts[i] = a.count end
         local stack = id and StackOf(id) or STACK_FALLBACK
         return { counts = counts, have = id and have[id] or 0, slotsNow = id and slots[id] or 0,
-                 stack = stack }, attach
+                 stack = stack }, attach, all
     end
 
     local infos = {}
     for j, a in ipairs(active) do
         local m = a.m
-        local bar, barAttach = Type(m.id, true)
+        local bar, barAttach, barAll = Type(m.id, true)
         local altId = (m.alt and m.alt ~= m.id) and m.alt or nil
-        local ore, oreAttach = Type(altId, altId ~= nil)
+        local ore, oreAttach, oreAll = Type(altId, altId ~= nil)
         local ratio = altId and max(1, floor(m.altQty or 1)) or 1
         inp.mats[j] = { bar = bar, ore = ore, qty = max(1, m.qty or 1), ratio = ratio }
         infos[j] = { idx = a.idx, m = m, bar = bar, ore = ore, barAttach = barAttach,
-                     oreAttach = oreAttach, altId = altId, ratio = ratio }
+                     oreAttach = oreAttach, barAll = barAll, oreAll = oreAll, altId = altId, ratio = ratio }
     end
 
     local result = Plan(inp)
     local plan = { inp = inp, result = result, mats = infos, free = free, keep = keep,
-                   budget = inp.budget, entries = {} }
+                   budget = inp.budget, capacityLimited = capacityLimited, entries = {} }
 
     -- Order: whole mails at a time (opening a mail is the slow part, so every
     -- wanted attachment of a mail is taken together), highest mail first so the
@@ -1358,28 +1387,13 @@ local function FreeSlots()
     return free
 end
 
--- The most room any single partial stack of this item has.
-local function PartialRoom(id, key)
-    local stack = StackOf(id)
-    local best = 0
-    for _, bag in ipairs(BagIds()) do
-        for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
-            local info = C_Container.GetContainerItemInfo(bag, slot)
-            if info and info.itemID == id and Plain(info.stackCount) and info.stackCount < stack and (not key or BagVariantKey(info, bag, slot) == key) then
-                best = max(best, stack - info.stackCount)
-            end
-        end
-    end
-    return best
-end
-
 -- May this attachment be taken without eating into the slots to keep free?
 -- It may if there is a spare slot, or if it fits whole into a partial stack.
 -- Checked against the bags as they are NOW, whatever the plan assumed.
 local function CanStore(e)
     local keep = max(0, db.keepFree or 1)
     if FreeSlots() > keep then return true end
-    return PartialRoom(e.id, e.key) >= e.count
+    return PartialRoom(e.id, e.key or e.codKey) >= e.count
 end
 
 -- Plan ordinary Inbox requests against one shared bag budget. Mail items

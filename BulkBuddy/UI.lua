@@ -1375,8 +1375,8 @@ local function UpdateSummary()
             return ("%.1f"):format(v)
         end
         local mailBars, mailOres, takeBars, takeOres = 0, 0, 0, 0
-        for _, at in ipairs(info.barAttach) do mailBars = mailBars + at.count end
-        for _, at in ipairs(info.oreAttach) do mailOres = mailOres + at.count end
+        for _, at in ipairs(info.barAll or info.barAttach) do mailBars = mailBars + at.count end
+        for _, at in ipairs(info.oreAll or info.oreAttach) do mailOres = mailOres + at.count end
         for _, i in ipairs(res.picks[j].bar) do takeBars = takeBars + info.barAttach[i].count end
         for _, i in ipairs(res.picks[j].ore) do takeOres = takeOres + info.oreAttach[i].count end
         r.itemID=info.m.id
@@ -1409,7 +1409,11 @@ local function UpdateSummary()
         notes[#notes + 1] = ("%d more mails are waiting beyond the 50 the mailbox shows. Take these first, then Scan."):format(S.scan.hidden)
     end
     if #plan.entries == 0 then
-        notes[#notes + 1] = (res.crafts > 0) and "Nothing more to take: your bags already cover this." or "Nothing to take."
+        if plan.capacityLimited then
+            notes[#notes + 1] = "No more attachments fit without using reserved bag slots."
+        else
+            notes[#notes + 1] = (res.crafts > 0) and "Nothing more to take: your bags already cover this." or "Nothing to take."
+        end
     end
     if #notes > 0 then
         y = y + 6
